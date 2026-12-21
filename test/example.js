@@ -1004,3 +1004,53 @@ describe("recursive schemas", () => {
 		);
 	});
 });
+
+describe("collection, closed model and integer constraints", () => {
+	const manifest = {
+		version: Schemas.ManifestVersion.Current,
+		labels: { color: ["red", "blue"], size: [] },
+		sizes: [1],
+		patch: { title: "crate" },
+	};
+
+	it("accepts values on the bounds", () => {
+		assert.deepEqual(Schemas.ManifestSchema.parse(manifest), manifest);
+		assert.equal(
+			Schemas.ManifestSchema.safeParse({ ...manifest, sizes: null }).success,
+			true,
+		);
+	});
+
+	const invalid = {
+		"a fractional version": { version: 1.5 },
+		"a version above its bound": {
+			version: Schemas.ManifestVersion.Current + 1,
+		},
+		"too many map entries": { labels: { a: [], b: [], c: [] } },
+		"too many items inside a map": { labels: { a: ["1", "2", "3"] } },
+		"too many items in a nullable array": { sizes: [1, 2] },
+		"an unknown property on a closed model": {
+			patch: { title: "crate", colour: "red" },
+		},
+		"a closed model below its property count": { patch: {} },
+	};
+
+	for (const [label, override] of Object.entries(invalid)) {
+		it(`rejects ${label}`, () => {
+			assert.equal(
+				Schemas.ManifestSchema.safeParse({ ...manifest, ...override }).success,
+				false,
+			);
+		});
+	}
+
+	it("parses a map that contains itself", () => {
+		const forest = { oak: { children: { twig: { children: {} } } } };
+		assert.deepEqual(Schemas.ForestSchema.parse(forest), forest);
+		assert.equal(
+			Schemas.ForestSchema.safeParse({ oak: { children: { twig: {} } } })
+				.success,
+			false,
+		);
+	});
+});

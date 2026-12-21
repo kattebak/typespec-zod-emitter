@@ -17,7 +17,9 @@ const codegen = {
 	type: (type: Type) => `<${(type as Model).name}>`,
 	property: (property: ModelProperty) =>
 		`z.string()${property.optional ? ".optional()" : ""}`,
-	constrain: (_property: ModelProperty, schema: string) => schema,
+	array: (_model: Model, element: string) => `z.array(${element})`,
+	record: (_model: Model, value: string) => `z.record(z.string(), ${value})`,
+	object: (_model: Model, body: string) => `z.object(${body})`,
 	propertyName: (name: string) =>
 		/^[a-zA-Z_$]\w*$/.test(name) ? name : `"${name}"`,
 	properties: (model: Model) => model.properties,

@@ -10,9 +10,11 @@ import {
 } from "@typespec/http";
 
 export interface ZodCodegen {
-	type(type: Type): string;
+	type(type: Type, property?: ModelProperty): string;
 	property(property: ModelProperty): string;
-	constrain(property: ModelProperty, schema: string): string;
+	array(model: Model, element: string, property?: ModelProperty): string;
+	record(model: Model, value: string, property?: ModelProperty): string;
+	object(model: Model, body: string): string;
 	propertyName(name: string): string;
 	properties(model: Model): Map<string, ModelProperty>;
 }
@@ -224,14 +226,15 @@ function payloadSchema(
 	visibility: Visibility,
 	context: PayloadContext,
 	inExplicitBody = false,
+	owner?: ModelProperty,
 ): string {
 	if (isPayloadIdentical(type, visibility, context, inExplicitBody)) {
-		return context.codegen.type(type);
+		return context.codegen.type(type, owner);
 	}
 
 	if (type.kind === "Union") {
 		const variants = Array.from(type.variants.values()).map((variant) =>
-			payloadSchema(variant.type, visibility, context),
+			payloadSchema(variant.type, visibility, context, false, owner),
 		);
 		return variants.length === 1
 			? variants[0]
@@ -242,12 +245,18 @@ function payloadSchema(
 		return context.codegen.type(type);
 	}
 
-	if (type.name === "Array" && type.indexer) {
-		return `z.array(${payloadSchema(type.indexer.value, visibility | Visibility.Item, context)})`;
-	}
-
-	if (type.indexer && type.indexer.key.name === "string") {
-		return `z.record(z.string(), ${payloadSchema(type.indexer.value, visibility | Visibility.Item, context)})`;
+	if (type.indexer) {
+		const item = payloadSchema(
+			type.indexer.value,
+			visibility | Visibility.Item,
+			context,
+		);
+		if (type.name === "Array" || type.indexer.key.name === "integer") {
+			return context.codegen.array(type, item, owner);
+		}
+		if (type.indexer.key.name === "string") {
+			return context.codegen.record(type, item, owner);
+		}
 	}
 
 	const properties: string[] = [];
@@ -262,9 +271,10 @@ function payloadSchema(
 		);
 	}
 
-	return properties.length > 0
-		? `z.object({ ${properties.join(", ")} })`
-		: "z.object({})";
+	return context.codegen.object(
+		type,
+		properties.length > 0 ? `{ ${properties.join(", ")} }` : "{}",
+	);
 }
 
 function payloadPropertySchema(
@@ -279,9 +289,12 @@ function payloadPropertySchema(
 		return optional && !property.optional ? `${declared}.optional()` : declared;
 	}
 
-	const schema = context.codegen.constrain(
+	const schema = payloadSchema(
+		property.type,
+		visibility,
+		context,
+		false,
 		property,
-		payloadSchema(property.type, visibility, context),
 	);
 	return optional ? `${schema}.optional()` : schema;
 }

@@ -104,7 +104,7 @@ describe("emitter helpers", () => {
 		const bytesScalar = { name: "bytes" } as unknown as Scalar;
 
 		assert.equal(__test.generateScalarSchema(stringScalar), "z.string()");
-		assert.equal(__test.generateScalarSchema(intScalar), "z.number()");
+		assert.equal(__test.generateScalarSchema(intScalar), "z.number().int()");
 		assert.equal(
 			__test.generateScalarSchema(utcScalar),
 			"z.string().datetime()",
@@ -169,7 +169,7 @@ describe("emitter helpers", () => {
 			models,
 			[],
 			[],
-			false,
+			{},
 			"unit-tests",
 			"1.0.0",
 			modelNameMap,
@@ -195,6 +195,7 @@ describe("emitter helpers", () => {
 			kind: "Model",
 			name: "Record",
 			indexer: { key: { name: "string" }, value: stringScalar },
+			properties: new Map(),
 		} as unknown as Model;
 
 		assert.equal(
@@ -278,10 +279,19 @@ describe("emitter helpers", () => {
 		assert.equal(__test.generateScalarSchema(scalar), "z.string()");
 	});
 
-	it("generates scalar schema for float32, float64, and integer numeric types", () => {
+	it("generates scalar schema for fractional numeric types", () => {
+		for (const name of ["float", "float32", "float64", "decimal", "numeric"]) {
+			const scalar = { name } as unknown as Scalar;
+			assert.equal(
+				__test.generateScalarSchema(scalar),
+				"z.number()",
+				`expected z.number() for scalar "${name}"`,
+			);
+		}
+	});
+
+	it("generates scalar schema for integer types", () => {
 		for (const name of [
-			"float32",
-			"float64",
 			"int64",
 			"int8",
 			"int16",
@@ -289,16 +299,14 @@ describe("emitter helpers", () => {
 			"uint16",
 			"uint32",
 			"uint64",
-			"decimal",
-			"numeric",
 			"integer",
 			"safeint",
 		]) {
 			const scalar = { name } as unknown as Scalar;
 			assert.equal(
 				__test.generateScalarSchema(scalar),
-				"z.number()",
-				`expected z.number() for scalar "${name}"`,
+				"z.number().int()",
+				`expected z.number().int() for scalar "${name}"`,
 			);
 		}
 	});
@@ -438,7 +446,7 @@ describe("emitter helpers", () => {
 
 		const result = __test.generateModelSchema(model);
 		assert.ok(result.includes("name: z.string()"));
-		assert.ok(result.includes("age: z.number().optional()"));
+		assert.ok(result.includes("age: z.number().int().optional()"));
 		assert.ok(result.startsWith("export const UserSchema = z.object("));
 	});
 
@@ -502,7 +510,7 @@ describe("emitter helpers", () => {
 		assert.equal(props.get("status")?.type, literalStatus);
 
 		const result = __test.generateModelSchema(model);
-		assert.ok(result.includes("legs: z.number()"));
+		assert.ok(result.includes("legs: z.number().int()"));
 		assert.ok(result.includes("breed: z.string()"));
 		assert.ok(result.includes('status: z.literal("goodBoy")'));
 	});

@@ -21,6 +21,7 @@ import {
 	type Union,
 } from "@typespec/compiler";
 import { $ } from "@typespec/compiler/typekit";
+import { openApiExtension, propertyLimits } from "./decorators.js";
 import { reportDiagnostic, type ZodEmitterOptions } from "./lib.js";
 import { generateMiddleware } from "./middleware.js";
 import { decodeRuntime } from "./open-decode.js";
@@ -30,14 +31,25 @@ import { decodeRuntime } from "./open-decode.js";
 const ZOD_PEER_RANGE = "^3.23.0 || ^4.0.0";
 
 type NamedUnion = Union & { name: string };
-type DeclaredType = Model | Enum | NamedUnion;
-type SchemaNames = ReadonlyMap<Model | Enum | Union, string>;
+type DeclaredType = Model | Enum | NamedUnion | Scalar;
+type SchemaNames = ReadonlyMap<Model | Enum | Union | Scalar, string>;
+
+interface SchemaOptions {
+	open?: boolean;
+	recordKeyMaxLength?: number;
+}
 
 export async function $onEmit(context: EmitContext<ZodEmitterOptions>) {
 	const models: Model[] = [];
 	const enums: Enum[] = [];
 	const unions: NamedUnion[] = [];
-	const { "open-decode": open = false } = context.options;
+	const boundedScalars: Scalar[] = [];
+	const {
+		"open-decode": open = false,
+		"emit-constants": emitConstants = false,
+		"record-key-max-length": recordKeyMaxLength,
+	} = context.options;
+	const schemaOptions: SchemaOptions = { open, recordKeyMaxLength };
 	const typekit = $(context.program);
 
 	function collectTypes(namespace: Namespace) {
@@ -45,6 +57,12 @@ export async function $onEmit(context: EmitContext<ZodEmitterOptions>) {
 			for (const union of namespace.unions.values()) {
 				if (union.name && typekit.type.isUserDefined(union))
 					unions.push(union as NamedUnion);
+			}
+		}
+		if (emitConstants && !isTypeSpecIntrinsic(namespace)) {
+			for (const scalar of namespace.scalars.values()) {
+				if (openApiExtension(scalar, BOUND_NAMES) !== undefined)
+					boundedScalars.push(scalar);
 			}
 		}
 		for (const [_, model] of namespace.models) {
@@ -75,7 +93,12 @@ export async function $onEmit(context: EmitContext<ZodEmitterOptions>) {
 	const globalNamespace = context.program.getGlobalNamespaceType();
 	collectTypes(globalNamespace);
 
-	const declarations: DeclaredType[] = [...models, ...enums, ...unions];
+	const declarations: DeclaredType[] = [
+		...models,
+		...enums,
+		...unions,
+		...boundedScalars,
+	];
 	if (!declarations.length) return;
 	const { names: schemaNames, conflicts } = assignSchemaNames(declarations);
 
@@ -107,11 +130,14 @@ export async function $onEmit(context: EmitContext<ZodEmitterOptions>) {
 		models,
 		enums,
 		unions,
-		open,
+		schemaOptions,
 		packageName,
 		packageVersion,
 		schemaNames,
 		context.program,
+		emitConstants
+			? generateConstants(context.program, enums, boundedScalars, schemaNames)
+			: "",
 	);
 
 	await emitFile(context.program, {
@@ -126,12 +152,34 @@ export async function $onEmit(context: EmitContext<ZodEmitterOptions>) {
 			: generateMiddleware(
 					context.program,
 					{
-						type: (type) =>
-							generateTypeSchema(type, schemaNames, context.program),
+						type: (type, property) =>
+							generateTypeSchema(
+								type,
+								schemaNames,
+								context.program,
+								undefined,
+								{ recordKeyMaxLength },
+								property,
+							),
 						property: (property) =>
-							generatePropertySchema(property, schemaNames, context.program),
-						constrain: (property, schema) =>
-							applyPropertyConstraints(schema, property, context.program),
+							generatePropertySchema(
+								property,
+								schemaNames,
+								context.program,
+								undefined,
+								{ recordKeyMaxLength },
+							),
+						array: (model, element, property) =>
+							arraySchema(model, element, context.program, property),
+						record: (model, value, property) =>
+							recordSchema(
+								model,
+								value,
+								context.program,
+								{ recordKeyMaxLength },
+								property,
+							),
+						object: objectSchema,
 						propertyName: quotePropertyName,
 						properties: getAllProperties,
 					},
@@ -248,6 +296,24 @@ function containsTemplateParameter(type: Type): boolean {
 	return false;
 }
 
+function arrayElement(model: Model): Type | undefined {
+	const { indexer } = model;
+	if (!indexer) return undefined;
+	return model.name === "Array" || indexer.key.name === "integer"
+		? indexer.value
+		: undefined;
+}
+
+function recordValue(model: Model): Type | undefined {
+	return model.indexer?.key.name === "string" ? model.indexer.value : undefined;
+}
+
+// A record that also declares properties is emitted as an object of those.
+function isCollection(model: Model): boolean {
+	if (arrayElement(model)) return true;
+	return recordValue(model) !== undefined && getAllProperties(model).size === 0;
+}
+
 function namespaceSegments(type: DeclaredType): string[] {
 	const segments: string[] = [];
 	for (
@@ -314,6 +380,7 @@ function referencedTypes(model: Model): Set<DeclaredType> {
 	function extractDependencies(type: Type): void {
 		switch (type.kind) {
 			case "Model":
+				if (dependencies.has(type)) break;
 				if (isAnonymousModel(type)) {
 					for (const prop of type.properties.values()) {
 						extractDependencies(prop.type);
@@ -336,6 +403,10 @@ function referencedTypes(model: Model): Set<DeclaredType> {
 				}
 				break;
 		}
+	}
+
+	if (model.indexer && isCollection(model)) {
+		extractDependencies(model.indexer.value);
 	}
 
 	// Inherited properties count: the emitted schema inlines them too.
@@ -442,12 +513,14 @@ function generateZodSchemas(
 	models: Model[],
 	enums: Enum[],
 	unions: NamedUnion[],
-	open: boolean,
+	options: SchemaOptions,
 	packageName?: string,
 	packageVersion?: string,
 	schemaNames?: SchemaNames,
 	program?: Program,
+	constants = "",
 ): string {
+	const { open = false } = options;
 	const imports = 'import { z } from "zod";\n\n';
 
 	let header = "";
@@ -476,7 +549,7 @@ function generateZodSchemas(
 				program,
 				pending,
 				cyclic,
-				open,
+				options,
 			);
 			pending.delete(model);
 			return schema;
@@ -484,10 +557,10 @@ function generateZodSchemas(
 		.join("\n\n");
 
 	const definitions = (enumSchemas ? `${enumSchemas}\n\n` : "") + modelSchemas;
-	if (!open) return imports + header + definitions;
+	if (!open) return imports + header + constants + definitions;
 	const unionSchemas = unions.map(
 		(union) =>
-			`const ${schemaName(union, schemaNames)}Schema = ${generateUnionSchema(union, schemaNames, program, undefined, open, cyclic)};`,
+			`const ${schemaName(union, schemaNames)}Schema = ${generateUnionSchema(union, schemaNames, program, undefined, options, cyclic)};`,
 	);
 	const declarations = [...enums, ...sorted, ...unions];
 	const names = declarations.map(
@@ -495,9 +568,9 @@ function generateZodSchemas(
 	);
 	const aliases = [...cyclic].map((model) => {
 		const name = schemaName(model, schemaNames);
-		return `type ${name}Output<Open extends boolean> = ${generateObjectType(getAllProperties(model), schemaNames, { cyclic, open, program })};\nexport type ${name} = ${name}Output<false>;`;
+		return `type ${name}Output<Open extends boolean> = ${generateDeclaredType(model, schemaNames, { cyclic, open, program })};\nexport type ${name} = ${name}Output<false>;`;
 	});
-	return `${imports}${header}${decodeRuntime}
+	return `${imports}${header}${constants}${decodeRuntime}
 function createSchemas<Open extends boolean>(open: Open) {
 ${[definitions, ...unionSchemas].filter(Boolean).join("\n\n")}
 return { ${names.join(", ")} };
@@ -515,6 +588,61 @@ function generateEnumSchema(
 	open = false,
 ): string {
 	return `${open ? "" : "export "}const ${schemaName(enumType, schemaNames)}Schema = ${enumExpression(enumType, open)};`;
+}
+
+const BOUND_NAMES = "x-bound-names";
+
+function generateConstants(
+	program: Program,
+	enums: Enum[],
+	scalars: Scalar[],
+	schemaNames: SchemaNames,
+): string {
+	const constant = (
+		type: Enum | Scalar,
+		entries: readonly (readonly [string, number])[],
+	) =>
+		`export const ${schemaName(type, schemaNames)} = { ${entries.map(([name, value]) => `${quotePropertyName(name)}: ${value}`).join(", ")} } as const;\n\n`;
+
+	const constants: string[] = [];
+	for (const type of enums) {
+		const entries = [...type.members.values()].flatMap(({ name, value }) =>
+			typeof value === "number" ? [[name, value] as const] : [],
+		);
+		if (entries.length > 0 && entries.length === type.members.size)
+			constants.push(constant(type, entries));
+	}
+	for (const scalar of scalars) {
+		const names = openApiExtension(scalar, BOUND_NAMES);
+		const { minValue, maxValue } = collectConstraints(program, scalar);
+		if (
+			!isNamePair(names) ||
+			minValue === undefined ||
+			maxValue === undefined
+		) {
+			reportDiagnostic(program, {
+				code: "invalid-bound-names",
+				format: { name: scalar.name },
+				target: scalar,
+			});
+			continue;
+		}
+		constants.push(
+			constant(scalar, [
+				[names[0], minValue],
+				[names[1], maxValue],
+			]),
+		);
+	}
+	return constants.join("");
+}
+
+function isNamePair(value: unknown): value is [string, string] {
+	return (
+		Array.isArray(value) &&
+		value.length === 2 &&
+		value.every((name) => typeof name === "string")
+	);
 }
 
 function enumExpression(enumType: Enum, open: boolean): string {
@@ -617,35 +745,153 @@ function generateModelSchema(
 	program?: Program,
 	pending?: ReadonlySet<Model>,
 	cyclic?: ReadonlySet<Model>,
-	open = false,
+	options: SchemaOptions = {},
 ): string {
-	const properties: string[] = [];
-
-	for (const [propName, prop] of getAllProperties(model)) {
-		const quotedName = quotePropertyName(propName);
-		properties.push(
-			`\t${quotedName}: ${generatePropertySchema(prop, schemaNames, program, pending, open)}`,
-		);
-	}
-
-	const schemaBody =
-		properties.length > 0 ? `{\n${properties.join(",\n")}\n}` : "{}";
+	const { open = false } = options;
 	const name = schemaName(model, schemaNames);
+	const schema =
+		generateCollectionSchema(model, schemaNames, program, pending, options) ??
+		generateObjectSchema(model, schemaNames, program, pending, options);
 
 	if (!cyclic?.has(model)) {
-		return `${open ? "" : "export "}const ${name}Schema = z.object(${schemaBody});`;
+		return `${open ? "" : "export "}const ${name}Schema = ${schema};`;
 	}
 	if (open)
-		return `const ${name}Schema = z.object(${schemaBody}) as unknown as z.ZodType<${name}Output<Open>>;`;
+		return `const ${name}Schema = ${schema} as unknown as z.ZodType<${name}Output<Open>>;`;
 
 	// A schema that refers to itself has no inferable type, so it is annotated
 	// with a declared type instead.
-	const declaredType = generateObjectType(
-		getAllProperties(model),
-		schemaNames,
-		{ cyclic },
+	const declaredType = generateDeclaredType(model, schemaNames, { cyclic });
+	return `export type ${name} = ${declaredType};\n\nexport const ${name}Schema: z.ZodType<${name}> = ${schema};`;
+}
+
+function generateObjectSchema(
+	model: Model,
+	schemaNames?: SchemaNames,
+	program?: Program,
+	pending?: ReadonlySet<Model>,
+	options: SchemaOptions = {},
+): string {
+	const properties = [...getAllProperties(model)].map(
+		([propName, prop]) =>
+			`\t${quotePropertyName(propName)}: ${generatePropertySchema(prop, schemaNames, program, pending, options)}`,
 	);
-	return `export type ${name} = ${declaredType};\n\nexport const ${name}Schema: z.ZodType<${name}> = z.object(${schemaBody});`;
+	return objectSchema(
+		model,
+		properties.length > 0 ? `{\n${properties.join(",\n")}\n}` : "{}",
+	);
+}
+
+function objectSchema(model: Model, body: string): string {
+	if (!isClosed(model)) return `z.object(${body})`;
+	return `z.strictObject(${body})${propertyCountChecks(propertyLimits(model))}`;
+}
+
+function isClosed(model: Model): boolean {
+	return openApiExtension(model, "additionalProperties") === false;
+}
+
+// zod 3 returns a wrapper from .refine() that z.discriminatedUnion rejects.
+function isRefinedObject(type: Type): boolean {
+	return (
+		type.kind === "Model" &&
+		isClosed(type) &&
+		propertyCountChecks(propertyLimits(type)) !== ""
+	);
+}
+
+function generateCollectionSchema(
+	model: Model,
+	schemaNames?: SchemaNames,
+	program?: Program,
+	pending?: ReadonlySet<Model>,
+	options: SchemaOptions = {},
+	property?: ModelProperty,
+): string | undefined {
+	const item = isCollection(model) && model.indexer?.value;
+	if (!item) return undefined;
+	const schema = generateTypeSchema(
+		item,
+		schemaNames,
+		program,
+		pending,
+		options,
+	);
+	return arrayElement(model)
+		? arraySchema(model, schema, program, property)
+		: recordSchema(model, schema, program, options, property);
+}
+
+function arraySchema(
+	model: Model,
+	element: string,
+	program?: Program,
+	property?: ModelProperty,
+): string {
+	const schema = `z.array(${element})`;
+	if (!program) return schema;
+	return applyConstraints(schema, collectionLimits(program, model, property));
+}
+
+function recordSchema(
+	model: Model,
+	value: string,
+	program?: Program,
+	{ recordKeyMaxLength }: SchemaOptions = {},
+	property?: ModelProperty,
+): string {
+	const key =
+		recordKeyMaxLength === undefined
+			? "z.string()"
+			: `z.string().max(${recordKeyMaxLength})`;
+	const schema = `z.record(${key}, ${value})`;
+	if (!program) return schema;
+	return (
+		schema + propertyCountChecks(collectionLimits(program, model, property))
+	);
+}
+
+type CollectionLimit =
+	| "minItems"
+	| "maxItems"
+	| "minProperties"
+	| "maxProperties";
+
+function collectionLimits(
+	program: Program,
+	model: Model,
+	property?: ModelProperty,
+): Constraints {
+	const sources: Constraints[] = property
+		? [readConstraints(program, property)]
+		: [];
+	for (
+		let current: Model | undefined = model;
+		current;
+		current = current.baseModel
+	) {
+		sources.push(readConstraints(program, current));
+	}
+	const nearest = (limit: CollectionLimit) =>
+		sources.find((source) => source[limit] !== undefined)?.[limit];
+	return {
+		minItems: nearest("minItems"),
+		maxItems: nearest("maxItems"),
+		minProperties: nearest("minProperties"),
+		maxProperties: nearest("maxProperties"),
+	};
+}
+
+function propertyCountChecks({
+	minProperties,
+	maxProperties,
+}: Constraints): string {
+	const check = (operator: string, limit: number, bound: string) =>
+		`.refine((value) => Object.keys(value).length ${operator} ${limit}, { message: "must have at ${bound} ${limit} ${limit === 1 ? "property" : "properties"}" })`;
+	return [
+		minProperties ? check(">=", minProperties, "least") : "",
+		maxProperties === undefined ? "" : check("<=", maxProperties, "most"),
+	].join("");
 }
 
 type TypeOptions = {
@@ -653,6 +899,19 @@ type TypeOptions = {
 	open?: boolean;
 	program?: Program;
 };
+
+function generateDeclaredType(
+	model: Model,
+	schemaNames?: SchemaNames,
+	options: TypeOptions = {},
+): string {
+	const item = isCollection(model) && model.indexer?.value;
+	if (!item)
+		return generateObjectType(getAllProperties(model), schemaNames, options);
+	const type = generateTypeScriptType(item, schemaNames, options);
+	// A type alias may refer to itself through an index signature, not Record.
+	return arrayElement(model) ? `Array<${type}>` : `{ [key: string]: ${type} }`;
+}
 
 function generateObjectType(
 	properties: ReadonlyMap<string, ModelProperty>,
@@ -720,12 +979,20 @@ function modelTypeScriptType(
 	schemaNames?: SchemaNames,
 	options: TypeOptions = {},
 ): string {
-	if (model.name === "Array" && model.indexer?.value) {
-		return `Array<${generateTypeScriptType(model.indexer.value, schemaNames, options)}>`;
+	const declaredName = schemaNames?.get(model);
+	const recursive = declaredName && options.cyclic?.has(model);
+	if (recursive && isCollection(model)) {
+		return options.open ? `${declaredName}Output<Open>` : declaredName;
 	}
 
-	if (model.indexer && model.indexer.key.name === "string") {
-		return `Record<string, ${generateTypeScriptType(model.indexer.value, schemaNames, options)}>`;
+	const element = arrayElement(model);
+	if (element) {
+		return `Array<${generateTypeScriptType(element, schemaNames, options)}>`;
+	}
+
+	const value = recordValue(model);
+	if (value) {
+		return `Record<string, ${generateTypeScriptType(value, schemaNames, options)}>`;
 	}
 
 	if (isAnonymousModel(model)) {
@@ -736,8 +1003,6 @@ function modelTypeScriptType(
 		return `z.infer<typeof ${model.name}Schema>`;
 	}
 
-	const declaredName = schemaNames.get(model);
-	const recursive = declaredName && options.cyclic?.has(model);
 	if (options.open && recursive) return `${declaredName}Output<Open>`;
 	if (!declaredName || options.open) {
 		return generateObjectType(getAllProperties(model), schemaNames, options);
@@ -768,18 +1033,17 @@ function generatePropertySchema(
 	schemaNames?: SchemaNames,
 	program?: Program,
 	pending?: ReadonlySet<Model>,
-	open = false,
+	options: SchemaOptions = {},
 ): string {
-	// A property may narrow the constraints of its own scalar type, so the
-	// property itself is the last constraint source in the chain.
-	let schema =
-		prop.type.kind === "Scalar"
-			? generateScalarSchema(prop.type, program, prop)
-			: generateTypeSchema(prop.type, schemaNames, program, pending, open);
-
-	if (program) {
-		schema = applyPropertyConstraints(schema, prop, program);
-	}
+	const { open = false } = options;
+	let schema = generateTypeSchema(
+		prop.type,
+		schemaNames,
+		program,
+		pending,
+		options,
+		prop,
+	);
 
 	if (prop.optional) {
 		// A method call on the unresolved conditional `openSchema` type leaks
@@ -790,37 +1054,53 @@ function generatePropertySchema(
 	return schema;
 }
 
-function applyPropertyConstraints(
-	schema: string,
-	prop: ModelProperty,
-	program: Program,
-): string {
-	if (prop.type.kind !== "Model" || prop.type.name !== "Array") {
-		return schema;
-	}
-	return applyConstraints(schema, readConstraints(program, prop));
+function isConstrained(program?: Program, property?: ModelProperty): boolean {
+	if (!program || !property) return false;
+	return Object.values(readConstraints(program, property)).some(
+		(limit) => limit !== undefined,
+	);
 }
 
+// A property may narrow the constraints of its own type, so it is passed along
+// as the last constraint source, through a union to each of its variants.
 function generateTypeSchema(
 	type: Type,
 	schemaNames?: SchemaNames,
 	program?: Program,
 	pending?: ReadonlySet<Model>,
-	open = false,
+	options: SchemaOptions = {},
+	property?: ModelProperty,
 ): string {
+	const { open = false } = options;
 	switch (type.kind) {
 		case "Scalar":
-			return generateScalarSchema(type, program);
+			return generateScalarSchema(type, program, property);
 		case "Model":
-			return generateModelTypeSchema(type, schemaNames, program, pending, open);
+			return generateModelTypeSchema(
+				type,
+				schemaNames,
+				program,
+				pending,
+				options,
+				property,
+			);
 		case "Enum":
 			if (schemaNames && !schemaNames.has(type))
 				return enumExpression(type, open);
 			return `${schemaName(type, schemaNames)}Schema`;
 		case "Union": {
 			const name = schemaNames?.get(type);
-			if (name) return `z.lazy(() => ${name}Schema)`;
-			return generateUnionSchema(type, schemaNames, program, pending, open);
+			if (name && !isConstrained(program, property))
+				return `z.lazy(() => ${name}Schema)`;
+			return generateUnionSchema(
+				type,
+				schemaNames,
+				program,
+				pending,
+				options,
+				undefined,
+				property,
+			);
 		}
 		case "String":
 			return literalSchema(type.value);
@@ -851,21 +1131,21 @@ const INTRINSIC_SCHEMA_MAP = new Map<string, string>([
 
 const SCALAR_SCHEMA_MAP = new Map<string, string>([
 	["string", "z.string()"],
-	["int32", "z.number()"],
-	["int64", "z.number()"],
+	["int32", "z.number().int()"],
+	["int64", "z.number().int()"],
 	["float", "z.number()"],
 	["float32", "z.number()"],
 	["float64", "z.number()"],
 	["decimal", "z.number()"],
 	["numeric", "z.number()"],
-	["integer", "z.number()"],
-	["safeint", "z.number()"],
-	["uint8", "z.number()"],
-	["uint16", "z.number()"],
-	["uint32", "z.number()"],
-	["uint64", "z.number()"],
-	["int8", "z.number()"],
-	["int16", "z.number()"],
+	["integer", "z.number().int()"],
+	["safeint", "z.number().int()"],
+	["uint8", "z.number().int()"],
+	["uint16", "z.number().int()"],
+	["uint32", "z.number().int()"],
+	["uint64", "z.number().int()"],
+	["int8", "z.number().int()"],
+	["int16", "z.number().int()"],
 	["boolean", "z.boolean()"],
 	["plainDate", "z.string().date()"],
 	["plainTime", "z.string().time()"],
@@ -892,6 +1172,8 @@ interface Constraints {
 	format?: string;
 	minValue?: number;
 	maxValue?: number;
+	minProperties?: number;
+	maxProperties?: number;
 }
 
 function readConstraints(program: Program, target: Type): Constraints {
@@ -904,6 +1186,7 @@ function readConstraints(program: Program, target: Type): Constraints {
 		format: getFormat(program, target),
 		minValue: getMinValue(program, target),
 		maxValue: getMaxValue(program, target),
+		...propertyLimits(target),
 	};
 }
 
@@ -1028,25 +1311,40 @@ function generateModelTypeSchema(
 	schemaNames?: SchemaNames,
 	program?: Program,
 	pending?: ReadonlySet<Model>,
-	open = false,
+	options: SchemaOptions = {},
+	property?: ModelProperty,
 ): string {
-	if (model.name === "Array" && model.indexer?.value) {
-		const elementType = model.indexer.value;
-		return `z.array(${generateTypeSchema(elementType, schemaNames, program, pending, open)})`;
+	const declaredName = schemaNames?.get(model);
+	const reference = pending?.has(model)
+		? `z.lazy(() => ${declaredName}Schema)`
+		: `${declaredName}Schema`;
+
+	if (isCollection(model)) {
+		if (declaredName && !isConstrained(program, property)) return reference;
+		const collection = generateCollectionSchema(
+			model,
+			schemaNames,
+			program,
+			pending,
+			options,
+			property,
+		);
+		if (collection) return collection;
 	}
 
-	if (model.indexer && model.indexer.key.name === "string") {
-		const valueType = model.indexer.value;
-		return `z.record(z.string(), ${generateTypeSchema(valueType, schemaNames, program, pending, open)})`;
+	const value = recordValue(model);
+	if (value) {
+		return recordSchema(
+			model,
+			generateTypeSchema(value, schemaNames, program, pending, options),
+			program,
+			options,
+			property,
+		);
 	}
 
 	if (schemaNames || isAnonymousModel(model)) {
-		const declaredName = schemaNames?.get(model);
-		if (declaredName) {
-			return pending?.has(model)
-				? `z.lazy(() => ${declaredName}Schema)`
-				: `${declaredName}Schema`;
-		}
+		if (declaredName) return reference;
 
 		const properties: string[] = [];
 		for (const [propName, prop] of getAllProperties(model)) {
@@ -1055,14 +1353,14 @@ function generateModelTypeSchema(
 				schemaNames,
 				program,
 				pending,
-				open,
+				options,
 			);
 			const quotedName = quotePropertyName(propName);
 			properties.push(`${quotedName}: ${zodType}`);
 		}
 		const schemaBody =
 			properties.length > 0 ? `{ ${properties.join(", ")} }` : "{}";
-		return `z.object(${schemaBody})`;
+		return objectSchema(model, schemaBody);
 	}
 
 	return `${model.name}Schema`;
@@ -1073,9 +1371,11 @@ function generateUnionSchema(
 	schemaNames?: SchemaNames,
 	program?: Program,
 	pending?: ReadonlySet<Model>,
-	open = false,
+	options: SchemaOptions = {},
 	cyclic?: ReadonlySet<Type>,
+	property?: ModelProperty,
 ): string {
+	const { open = false } = options;
 	const variants = Array.from(union.variants.values());
 
 	if (variants.length === 0) {
@@ -1083,7 +1383,14 @@ function generateUnionSchema(
 	}
 
 	const schemas = variants.map((variant) =>
-		generateTypeSchema(variant.type, schemaNames, program, pending, open),
+		generateTypeSchema(
+			variant.type,
+			schemaNames,
+			program,
+			pending,
+			options,
+			property,
+		),
 	);
 
 	const discriminator = program && discriminatorProperty(program, union);
@@ -1093,7 +1400,7 @@ function generateUnionSchema(
 		discriminator &&
 		schemas.length > 1 &&
 		!schemas.some((schema) => schema.startsWith("z.lazy(")) &&
-		!variants.some(({ type }) => cyclic?.has(type))
+		!variants.some(({ type }) => cyclic?.has(type) || isRefinedObject(type))
 	) {
 		closed = `z.discriminatedUnion(${key}, [${schemas.join(", ")}])`;
 	}
@@ -1101,7 +1408,7 @@ function generateUnionSchema(
 	const tags = JSON.stringify([...union.variants.keys()]);
 	const base = sharedBase(union);
 	const shared = base
-		? `, () => ${generateTypeSchema(base, schemaNames, program, undefined, open)}`
+		? `, () => ${generateTypeSchema(base, schemaNames, program, undefined, options)}`
 		: "";
 	return `openSchema(open, ${closed}, () => openVariant(${key}, ${tags}${shared}))`;
 }

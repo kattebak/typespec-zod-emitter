@@ -17,6 +17,7 @@ A TypeSpec compiler emitter that generates Zod validation schemas from TypeSpec 
 
 - `src/emitter.ts` — core emitter: type collection, topological sort, Zod code generation, package scaffolding
 - `src/middleware.ts` — HTTP operation map and request-validation middleware generation
+- `src/decorators.ts` — reads OpenAPI and JSON Schema decorator arguments off the type graph
 - `src/lib.ts` — TypeSpec library definition and emitter options schema
 - `src/index.ts` — entry point, re-exports `$onEmit` and `$lib`
 - `test/main.tsp` — TypeSpec fixtures for smoke tests

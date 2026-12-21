@@ -19,7 +19,9 @@ import type { ZodEmitterOptions } from "./lib.js";
 const packageRoot = join(import.meta.dirname, "..");
 const outputDir = "/emit";
 
-const Tester = createTester(packageRoot, { libraries: ["@typespec/http"] });
+const Tester = createTester(packageRoot, {
+	libraries: ["@typespec/http", "@typespec/openapi"],
+});
 
 async function emit(
 	code: string,
@@ -92,7 +94,9 @@ describe("$onEmit", () => {
 		assert.ok(
 			files
 				.get("schemas.ts")
-				?.includes("wrapper: z.object({ id: z.string(), value: z.number() })"),
+				?.includes(
+					"wrapper: z.object({ id: z.string(), value: z.number().int() })",
+				),
 		);
 	});
 
@@ -204,6 +208,126 @@ describe("$onEmit", () => {
 		assert.match(
 			middleware,
 			/runts: z\.array\(z\.object\(\{ name: z\.string\(\) \}\)\)\.min\(1\)\.max\(3\)\.optional\(\)/,
+		);
+	});
+
+	it("bounds collections through unions, references and nesting", async () => {
+		const files = await emit(`
+			import "@typespec/openapi";
+			using OpenAPI;
+
+			@maxItems(9)
+			model Tags is string[];
+
+			@maxItems(3)
+			model Row is int32[];
+
+			@extension("maxProperties", 2)
+			model Grid is Record<Row>;
+
+			model Sheet {
+				tags: Tags;
+				@maxItems(4) fewTags?: Tags;
+				@maxItems(5) scores?: int32[] | null;
+				grid: Grid;
+				@extension("maxProperties", 1) smallGrid: Grid;
+			}
+		`);
+		const schemas = files.get("schemas.ts") ?? "";
+		const count = (limit: number, noun: string) =>
+			`.refine((value) => Object.keys(value).length <= ${limit}, { message: "must have at most ${limit} ${noun}" })`;
+
+		for (const line of [
+			"TagsSchema = z.array(z.string()).max(9);",
+			"RowSchema = z.array(z.number().int()).max(3);",
+			`GridSchema = z.record(z.string(), RowSchema)${count(2, "properties")};`,
+			"tags: TagsSchema,",
+			"fewTags: z.array(z.string()).max(4).optional(),",
+			"scores: z.union([z.array(z.number().int()).max(5), z.null()]).optional(),",
+			"grid: GridSchema,",
+			`smallGrid: z.record(z.string(), RowSchema)${count(1, "property")}`,
+		]) {
+			assert.ok(schemas.includes(line), `${line}\n${schemas}`);
+		}
+	});
+
+	it("keeps a closed model strict in a request body rebuilt for visibility", async () => {
+		const files = await emit(`
+			import "@typespec/http";
+			import "@typespec/openapi";
+			using Http;
+			using OpenAPI;
+
+			@service
+			namespace Kennels;
+
+			@extension("additionalProperties", false)
+			@extension("minProperties", 1)
+			model Pup {
+				@visibility(Lifecycle.Read) pupId?: string;
+				name?: string;
+			}
+
+			@route("/pups")
+			@post
+			op register(@body pup: Pup): void;
+		`);
+
+		assert.ok(
+			files
+				.get("middleware.ts")
+				?.includes(
+					'z.strictObject({ name: z.string().optional() }).refine((value) => Object.keys(value).length >= 1, { message: "must have at least 1 property" })',
+				),
+		);
+	});
+
+	it("bounds the keys of every record with record-key-max-length", async () => {
+		const files = await emit(
+			"model Holder { nested: Record<Record<string>>; }",
+			{
+				"record-key-max-length": 64,
+			},
+		);
+
+		assert.ok(
+			files
+				.get("schemas.ts")
+				?.includes(
+					"nested: z.record(z.string().max(64), z.record(z.string().max(64), z.string()))",
+				),
+		);
+	});
+
+	it("emits constants only for numeric enums and named scalar bounds", async () => {
+		const spec = `
+			import "@typespec/openapi";
+			using OpenAPI;
+
+			enum Limit { Small: 1, "extra-large": 10 }
+			enum Color { Red, Green }
+
+			@minValue(2)
+			scalar Version extends int32;
+
+			@maxValue(7)
+			@extension("x-bound-names", #["Minimum", "Current"])
+			scalar FormatVersion extends Version;
+
+			model Document { version: FormatVersion; }
+		`;
+		const withConstants = await emit(spec, { "emit-constants": true });
+		const constants = (withConstants.get("schemas.ts") ?? "").match(
+			/^export const \w+ = \{.*$/gm,
+		);
+
+		assert.deepEqual(constants, [
+			'export const Limit = { Small: 1, "extra-large": 10 } as const;',
+			"export const FormatVersion = { Minimum: 2, Current: 7 } as const;",
+		]);
+		assert.equal(
+			(await emit(spec)).get("schemas.ts")?.includes("as const"),
+			false,
 		);
 	});
 
@@ -354,6 +478,7 @@ describe("$onEmit", () => {
 
 async function emitUnion(variants: string, union: string): Promise<string> {
 	const [result] = await Tester.compileAndDiagnose(`
+		import "@typespec/openapi";
 		enum Kind { A: "A", B: "B" }
 		${variants}
 		${union}
@@ -399,6 +524,11 @@ describe("discriminated unions", () => {
 	});
 
 	const fallbacks: [string, string, string][] = [
+		[
+			"a closed variant with a property count",
+			'@TypeSpec.OpenAPI.extension("additionalProperties", false) @TypeSpec.OpenAPI.extension("minProperties", 2) model Alpha { kind: Kind.A; a?: string; } model Beta { kind: Kind.B; }',
+			`${noEnvelope} union Shape { A: Alpha, B: Beta }`,
+		],
 		[
 			"an undecorated union",
 			"model Alpha { kind: Kind.A; } model Beta { kind: Kind.B; }",

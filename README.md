@@ -122,7 +122,7 @@ export const UserSchema = z.object({
   id: z.string(),
   name: z.string(),
   email: z.string(),
-  age: z.number().optional(),
+  age: z.number().int().optional(),
   isActive: z.boolean(),
   status: StatusSchema,
   priority: PrioritySchema,
@@ -269,7 +269,7 @@ export const operations: readonly OperationSchemas[] = [
     path: "/widgets",
     pattern: /^.*\/widgets\/?$/,
     pathParameterNames: [],
-    body: z.object({ name: z.string(), quantity: z.number() }),
+    body: z.object({ name: z.string(), quantity: z.number().int() }),
     parameters: {},
   },
 ];
@@ -311,6 +311,8 @@ option turns the whole output file off.
 - `package-version`: Package version to include in generated file header (optional)
 - `emit-middleware`: Emit the operation map and request-validation middleware (default: `true`)
 - `middleware-file`: Name of the middleware output file (default: "middleware.ts")
+- `emit-constants`: Export a constant for every numeric enum and every scalar with named bounds (default: `false`), see [Constants](#constants)
+- `record-key-max-length`: Maximum key length for every record, emitted as `z.record(z.string().max(n), ...)` (default: no limit)
 
 **Note:** When both `package-name` and `package-version` are provided, the emitter generates a complete npm package with:
 
@@ -324,7 +326,8 @@ option turns the whole output file off.
 ### Primitives
 
 - `string` → `z.string()`
-- `int32`, `int64`, `float`, `number` → `z.number()`
+- `integer`, `int8` to `int64`, `uint8` to `uint64`, `safeint` → `z.number().int()`
+- `float`, `float32`, `float64`, `decimal`, `numeric` → `z.number()`
 - `boolean` → `z.boolean()`
 - `utcDateTime` → `z.string().datetime()`
 - `offsetDateTime` → `z.string().datetime({ offset: true })`
@@ -343,9 +346,16 @@ option turns the whole output file off.
 - `@format` → `.uuid()`, `.url()` (also `uri`), `.email()`; any other format is ignored
 - `@minValue` / `@maxValue` → `.min()` / `.max()`
 
-Item limits apply only to a property typed as an array: a union that contains one,
-such as `string[] | null`, gets no bound. A property typed as a named array model,
-such as `model Tags is string[]`, gets no bound either.
+- `@maxProperties` / `@minProperties` → `.refine()` on the property count
+
+Constraints on a property typed as a union, such as `string[] | null`, apply to
+every variant they fit. A named array or record model, such as
+`model Tags is string[]`, gets a schema with its own bounds, and a property typed
+with it can narrow them.
+
+The property counts are read from `@typespec/json-schema`'s `@minProperties` and
+`@maxProperties`, or from `@typespec/openapi`'s `@extension("maxProperties", 10)`.
+They apply to records and to closed models.
 
 Constraints declared on a scalar apply to every property typed with it, and a
 property can narrow them:
@@ -369,8 +379,48 @@ Generates:
 ```typescript
 export const OrderSchema = z.object({
   orderId: z.string().min(25).max(25),
-  rating: z.number().min(1).max(5),
+  rating: z.number().int().min(1).max(5),
 });
+```
+
+### Closed Models
+
+A model that sets the OpenAPI extension `additionalProperties` to `false` is
+emitted as `z.strictObject`, which rejects unknown properties:
+
+```typespec
+@OpenAPI.extension("additionalProperties", false)
+@OpenAPI.extension("minProperties", 1)
+model UserPatch {
+  name?: string;
+  email?: string;
+}
+```
+
+### Constants
+
+With `emit-constants: true`, a numeric enum also exports its members, and a scalar
+with `@minValue` and `@maxValue` exports its bounds under the two names that the
+`x-bound-names` extension gives them:
+
+```typespec
+enum Limit {
+  Small: 1,
+  Large: 10,
+}
+
+@minValue(1)
+@maxValue(4)
+@OpenAPI.extension("x-bound-names", #["Minimum", "Current"])
+scalar FormatVersion extends int32;
+```
+
+Generates:
+
+```typescript
+export const Limit = { Small: 1, Large: 10 } as const;
+
+export const FormatVersion = { Minimum: 1, Current: 4 } as const;
 ```
 
 ### Complex Types

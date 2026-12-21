@@ -12,6 +12,8 @@ export interface ZodEmitterOptions {
 	"emit-middleware"?: boolean;
 	"middleware-file"?: string;
 	"open-decode"?: boolean;
+	"emit-constants"?: boolean;
+	"record-key-max-length"?: number;
 }
 
 const emitterOptionsSchema: JSONSchemaType<ZodEmitterOptions> = {
@@ -24,6 +26,8 @@ const emitterOptionsSchema: JSONSchemaType<ZodEmitterOptions> = {
 		"package-version": { type: "string", nullable: true },
 		"emit-middleware": { type: "boolean", nullable: true, default: true },
 		"open-decode": { type: "boolean", nullable: true, default: false },
+		"emit-constants": { type: "boolean", nullable: true, default: false },
+		"record-key-max-length": { type: "integer", nullable: true, minimum: 0 },
 		"middleware-file": {
 			type: "string",
 			nullable: true,
@@ -40,6 +44,12 @@ export const $lib = createTypeSpecLibrary({
 			severity: "warning",
 			messages: {
 				default: paramMessage`"${"name"}" is declared in more than one namespace; emitting it as "${"qualified"}Schema".`,
+			},
+		},
+		"invalid-bound-names": {
+			severity: "warning",
+			messages: {
+				default: paramMessage`"x-bound-names" on "${"name"}" needs two names and a scalar with both @minValue and @maxValue; no constant is emitted for it.`,
 			},
 		},
 		"duplicate-schema-name": {
