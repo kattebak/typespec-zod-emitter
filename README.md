@@ -186,9 +186,27 @@ When both `package-name` and `package-version` are provided, a complete npm pack
 }
 ```
 
+Set `package-json` to add fields or replace generated ones. Objects such as `scripts`, `exports` and `peerDependencies` merge one level deep; any other value replaces the generated one. `name` and `version` always come from `package-name` and `package-version`.
+
+```yaml
+options:
+  "@kattebak/typespec-zod-emitter":
+    package-name: "my-api"
+    package-version: "1.0.0"
+    emit-readme: false
+    package-json:
+      license: "MIT"
+      repository:
+        type: "git"
+        url: "git+https://github.com/example/my-api.git"
+      files: ["schemas.js", "schemas.d.ts"]
+      peerDependencies:
+        zod: "^4.0.0"
+```
+
 #### README.md
 
-A generated README with installation instructions, usage examples, and a list of all available schemas.
+A generated README with installation instructions, usage examples, and a list of all available schemas. Set `emit-readme: false` to leave it out.
 
 #### tsconfig.json
 
@@ -309,6 +327,8 @@ option turns the whole output file off.
 - `output-dir`: Output directory (defaults to emitter output directory)
 - `package-name`: Package name to include in generated file header (optional)
 - `package-version`: Package version to include in generated file header (optional)
+- `package-json`: Fields merged over the generated `package.json`, see [package.json](#packagejson) (optional)
+- `emit-readme`: Generate `README.md` with the package (default: `true`)
 - `emit-middleware`: Emit the operation map and request-validation middleware (default: `true`)
 - `middleware-file`: Name of the middleware output file (default: "middleware.ts")
 - `emit-constants`: Export a constant for every numeric enum and every scalar with named bounds (default: `false`), see [Constants](#constants)
