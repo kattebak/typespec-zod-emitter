@@ -205,29 +205,32 @@ export async function $onEmit(context: EmitContext<ZodEmitterOptions>) {
 
 	// Generate package.json if both package-name and package-version are provided
 	if (packageName && packageVersion) {
-		const packageJsonContent = generatePackageJson(
+		const packageJson = generatePackageJson(
 			packageName,
 			packageVersion,
 			outputFile,
 			middleware ? middlewareFile : undefined,
+			context.options["package-json"],
 		);
 		await emitFile(context.program, {
 			path: resolvePath(outputDir, "package.json"),
-			content: packageJsonContent,
+			content: `${JSON.stringify(packageJson, null, 2)}\n`,
 		});
 
-		// Generate README.md
-		const readmeContent = generateReadme(
-			packageName,
-			models,
-			enums,
-			schemaNames,
-			middleware ? moduleName(middlewareFile) : undefined,
-		);
-		await emitFile(context.program, {
-			path: resolvePath(outputDir, "README.md"),
-			content: readmeContent,
-		});
+		if (context.options["emit-readme"] !== false) {
+			const readmeContent = generateReadme(
+				packageName,
+				models,
+				enums,
+				schemaNames,
+				middleware ? moduleName(middlewareFile) : undefined,
+				zodPeerRange(packageJson),
+			);
+			await emitFile(context.program, {
+				path: resolvePath(outputDir, "README.md"),
+				content: readmeContent,
+			});
+		}
 
 		// Generate tsconfig.json
 		const tsconfigContent = generateTsConfig(
@@ -1520,7 +1523,8 @@ function generatePackageJson(
 	packageVersion: string,
 	outputFile: string,
 	middlewareFile?: string,
-): string {
+	overrides: Record<string, unknown> = {},
+): Record<string, unknown> {
 	const middlewareExport = middlewareFile
 		? {
 				[`./${moduleName(middlewareFile)}`]: {
@@ -1533,7 +1537,7 @@ function generatePackageJson(
 	const schemasTypes = `./${moduleName(outputFile)}.d.ts`;
 	const schemasDefault = moduleSpecifier(outputFile);
 
-	const packageJson = {
+	const generated: Record<string, unknown> = {
 		name: packageName,
 		version: packageVersion,
 		type: "module",
@@ -1557,7 +1561,25 @@ function generatePackageJson(
 		},
 	};
 
-	return `${JSON.stringify(packageJson, null, 2)}\n`;
+	const merged = { ...generated };
+	for (const [field, value] of Object.entries(overrides)) {
+		const base = generated[field];
+		merged[field] =
+			isPlainObject(base) && isPlainObject(value)
+				? { ...base, ...value }
+				: value;
+	}
+
+	return { ...merged, name: packageName, version: packageVersion };
+}
+
+function isPlainObject(value: unknown): value is Record<string, unknown> {
+	return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+function zodPeerRange(packageJson: Record<string, unknown>): unknown {
+	const peers = packageJson.peerDependencies;
+	return isPlainObject(peers) ? peers.zod : undefined;
 }
 
 function generateReadme(
@@ -1566,6 +1588,7 @@ function generateReadme(
 	enums: Enum[],
 	schemaNames?: SchemaNames,
 	middlewareModule?: string,
+	zodRange: unknown = ZOD_PEER_RANGE,
 ): string {
 	const schemaList = [
 		...enums.map(
@@ -1604,6 +1627,12 @@ middleware with validation turned off.
 		? schemaName(models[0], schemaNames)
 		: undefined;
 
+	const zodSupport =
+		zodRange === ZOD_PEER_RANGE
+			? `The schemas run on zod 3.23 and later and on zod 4; the peer range is
+\`${ZOD_PEER_RANGE}\`.`
+			: `The zod peer range is \`${zodRange}\`.`;
+
 	return `# ${packageName}
 
 Auto-generated Zod schemas from TypeSpec definitions.
@@ -1614,8 +1643,7 @@ Auto-generated Zod schemas from TypeSpec definitions.
 npm install ${packageName} zod
 \`\`\`
 
-The schemas run on zod 3.23 and later and on zod 4; the peer range is
-\`${ZOD_PEER_RANGE}\`.
+${zodSupport}
 
 ## Usage
 

@@ -474,6 +474,46 @@ describe("$onEmit", () => {
 		assert.ok(readme.includes(__test.ZOD_PEER_RANGE));
 	});
 
+	it("merges package-json over the generated manifest", async () => {
+		const files = await emit(petStore, {
+			...packageOptions,
+			"package-json": {
+				name: "ignored",
+				version: "0.0.0",
+				license: "MIT",
+				files: ["schemas.js", "schemas.d.ts"],
+				scripts: { test: "node --test" },
+				peerDependencies: { zod: "^4.0.0" },
+			},
+		});
+
+		const manifest = JSON.parse(files.get("package.json") ?? "{}");
+		assert.equal(manifest.name, "@petstore/schemas");
+		assert.equal(manifest.version, "1.2.3");
+		assert.equal(manifest.type, "module");
+		assert.equal(manifest.license, "MIT");
+		assert.deepEqual(manifest.files, ["schemas.js", "schemas.d.ts"]);
+		assert.deepEqual(manifest.scripts, {
+			prepare: "tsc",
+			test: "node --test",
+		});
+		assert.deepEqual(manifest.peerDependencies, { zod: "^4.0.0" });
+
+		const readme = files.get("README.md") ?? "";
+		assert.ok(readme.includes("The zod peer range is `^4.0.0`."));
+		assert.equal(readme.includes("3.23"), false);
+	});
+
+	it("skips the README when emit-readme is false", async () => {
+		const files = await emit(petStore, {
+			...packageOptions,
+			"emit-readme": false,
+		});
+
+		assert.equal(files.has("README.md"), false);
+		assert.equal(files.has("package.json"), true);
+	});
+
 	it("declares the same zod range for the emitter itself", async () => {
 		const manifest = JSON.parse(
 			await readFile(join(packageRoot, "package.json"), "utf8"),

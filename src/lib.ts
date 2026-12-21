@@ -9,6 +9,8 @@ export interface ZodEmitterOptions {
 	"output-file"?: string;
 	"package-name"?: string;
 	"package-version"?: string;
+	"package-json"?: Record<string, unknown>;
+	"emit-readme"?: boolean;
 	"emit-middleware"?: boolean;
 	"middleware-file"?: string;
 	"open-decode"?: boolean;
@@ -24,6 +26,13 @@ const emitterOptionsSchema: JSONSchemaType<ZodEmitterOptions> = {
 		"output-file": { type: "string", nullable: true, default: "schemas.ts" },
 		"package-name": { type: "string", nullable: true },
 		"package-version": { type: "string", nullable: true },
+		"package-json": {
+			type: "object",
+			nullable: true,
+			additionalProperties: true,
+			required: [],
+		},
+		"emit-readme": { type: "boolean", nullable: true, default: true },
 		"emit-middleware": { type: "boolean", nullable: true, default: true },
 		"open-decode": { type: "boolean", nullable: true, default: false },
 		"emit-constants": { type: "boolean", nullable: true, default: false },
