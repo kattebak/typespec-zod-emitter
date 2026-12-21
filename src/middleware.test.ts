@@ -23,6 +23,7 @@ const codegen = {
 	propertyName: (name: string) =>
 		/^[a-zA-Z_$]\w*$/.test(name) ? name : `"${name}"`,
 	properties: (model: Model) => model.properties,
+	indexer: (model: Model) => model.indexer,
 };
 
 function payloadContext(overrides: {

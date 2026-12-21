@@ -251,6 +251,77 @@ describe("$onEmit", () => {
 		}
 	});
 
+	it("keeps the items and limits of a collection it extends", async () => {
+		const files = await emit(`
+			import "@typespec/openapi";
+
+			model Tag { name: string; }
+
+			@TypeSpec.OpenAPI.extension("maxProperties", 1)
+			model Labels extends Record<Tag> {}
+
+			model Tags extends Array<Tag> {}
+
+			model Holder { labels: Labels; tags: Tags; }
+		`);
+		const schemas = files.get("schemas.ts") ?? "";
+
+		for (const line of [
+			"LabelsSchema = z.record(z.string(), TagSchema).refine((value) => Object.keys(value).length <= 1,",
+			"TagsSchema = z.array(TagSchema);",
+			"labels: LabelsSchema,",
+			"tags: TagsSchema",
+		]) {
+			assert.ok(schemas.includes(line), `${line}\n${schemas}`);
+		}
+		assert.ok(
+			schemas.indexOf("const TagSchema") < schemas.indexOf("const TagsSchema"),
+		);
+	});
+
+	it("keeps the tightest limit of a property and its type", async () => {
+		const files = await emit(`
+			@minItems(2)
+			@maxItems(4)
+			model Tags is string[];
+
+			model Holder {
+				@minItems(1) @maxItems(9) looser: Tags;
+				@minItems(3) @maxItems(3) tighter: Tags;
+			}
+		`);
+		const schemas = files.get("schemas.ts") ?? "";
+
+		assert.match(
+			schemas,
+			/looser: z\.array\(z\.string\(\)\)\.min\(2\)\.max\(4\)/,
+		);
+		assert.match(
+			schemas,
+			/tighter: z\.array\(z\.string\(\)\)\.min\(3\)\.max\(3\)/,
+		);
+	});
+
+	it("applies the limits declared on a body parameter", async () => {
+		const files = await emit(`
+			import "@typespec/http";
+			using Http;
+
+			@service
+			namespace Kennels;
+
+			model Tags is string[];
+
+			@post
+			op tag(@body @maxItems(1) tags: Tags): void;
+		`);
+
+		assert.match(
+			files.get("middleware.ts") ?? "",
+			/body: z\.array\(z\.string\(\)\)\.max\(1\),/,
+		);
+	});
+
 	it("keeps a closed model strict in a request body rebuilt for visibility", async () => {
 		const files = await emit(`
 			import "@typespec/http";

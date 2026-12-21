@@ -16,6 +16,8 @@ assert.deepEqual(decode("WireSchema", { kind: "C", id: "w", extra }), {
 });
 assert.equal(decode("WireSchema", { kind: "A", id: "w" }).success, false);
 assert.equal(decode("WireSchema", { kind: "C", id: 1 }).success, false);
+assert.equal(decode("ClosedWireSchema", { kind: "Z", id: "w" }).success, true);
+assert.equal(decode("ClosedWireSchema", { kind: "Z", id: 5 }).success, false);
 const rule = { test: "header", key: "x", match: "Regex" };
 assert.deepEqual(decode("RuleTestSchema", rule).unrecognised, ["Regex"]);
 const known = { ...row, status: "Active", revision: 1, extra };

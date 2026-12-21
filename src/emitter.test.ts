@@ -290,16 +290,23 @@ describe("emitter helpers", () => {
 		}
 	});
 
+	it("rejects only fractions for integers past the safe range", () => {
+		for (const name of ["integer", "int64", "uint64"]) {
+			const scalar = { name } as unknown as Scalar;
+			assert.equal(
+				__test.generateScalarSchema(scalar),
+				'z.number().refine(Number.isInteger, { message: "must be a whole number" })',
+			);
+		}
+	});
+
 	it("generates scalar schema for integer types", () => {
 		for (const name of [
-			"int64",
 			"int8",
 			"int16",
 			"uint8",
 			"uint16",
 			"uint32",
-			"uint64",
-			"integer",
 			"safeint",
 		]) {
 			const scalar = { name } as unknown as Scalar;

@@ -3,10 +3,12 @@ const unrecognisedValue = () => "Unrecognised" as const;
 function openSchema<O extends boolean, S extends z.ZodType, F extends z.ZodType>(open: O, schema: S, fallback: () => F) {
 	return (open ? z.union([schema, fallback()]) : schema) as unknown as (O extends true ? z.ZodType<z.output<S> | z.output<F>> : S);
 }
+type Unwrappable = { shape?: z.ZodRawShape; innerType?(): Unwrappable };
 function openVariant<K extends string, B = {}>(key: K, tags: readonly string[], base?: () => (z.ZodType & { readonly _output: B })) {
 	const tag = z.string().refine((value) => !tags.includes(value)).transform(unrecognisedValue);
 	return z.lazy(() => {
-		const schema = base?.() as { shape: z.ZodRawShape } | undefined;
+		let schema = base?.() as unknown as Unwrappable | undefined;
+		while (schema?.innerType) schema = schema.innerType(); // zod 3 wraps a refined object.
 		return z.object({ ...schema?.shape, [key]: tag }).passthrough();
 	}) as unknown as z.ZodType<UnknownVariant<K, B>>;
 }

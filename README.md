@@ -326,7 +326,8 @@ option turns the whole output file off.
 ### Primitives
 
 - `string` → `z.string()`
-- `integer`, `int8` to `int64`, `uint8` to `uint64`, `safeint` → `z.number().int()`
+- `int8`, `int16`, `int32`, `uint8`, `uint16`, `uint32`, `safeint` → `z.number().int()`
+- `integer`, `int64`, `uint64` → `z.number().refine(Number.isInteger, ...)`, because `.int()` in zod 4 also rejects values outside the safe integer range
 - `float`, `float32`, `float64`, `decimal`, `numeric` → `z.number()`
 - `boolean` → `z.boolean()`
 - `utcDateTime` → `z.string().datetime()`
@@ -350,8 +351,8 @@ option turns the whole output file off.
 
 Constraints on a property typed as a union, such as `string[] | null`, apply to
 every variant they fit. A named array or record model, such as
-`model Tags is string[]`, gets a schema with its own bounds, and a property typed
-with it can narrow them.
+`model Tags is string[]`, gets a schema with its own bounds. A property typed
+with it can narrow them; the tightest bound applies.
 
 The property counts are read from `@typespec/json-schema`'s `@minProperties` and
 `@maxProperties`, or from `@typespec/openapi`'s `@extension("maxProperties", 10)`.

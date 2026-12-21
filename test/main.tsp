@@ -604,6 +604,7 @@ model ManifestPatch {
 model Manifest {
   version: ManifestVersion;
   labels: Labels;
+  bytes: int64;
 
   @maxItems(1)
   sizes?: int32[] | null;

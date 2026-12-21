@@ -1009,6 +1009,7 @@ describe("collection, closed model and integer constraints", () => {
 	const manifest = {
 		version: Schemas.ManifestVersion.Current,
 		labels: { color: ["red", "blue"], size: [] },
+		bytes: 1700000000000000000,
 		sizes: [1],
 		patch: { title: "crate" },
 	};
@@ -1023,6 +1024,7 @@ describe("collection, closed model and integer constraints", () => {
 
 	const invalid = {
 		"a fractional version": { version: 1.5 },
+		"a fractional int64": { bytes: 1.5 },
 		"a version above its bound": {
 			version: Schemas.ManifestVersion.Current + 1,
 		},

@@ -17,6 +17,7 @@ export interface ZodCodegen {
 	object(model: Model, body: string): string;
 	propertyName(name: string): string;
 	properties(model: Model): Map<string, ModelProperty>;
+	indexer(model: Model): Model["indexer"];
 }
 
 export interface MiddlewareOptions {
@@ -184,7 +185,13 @@ function generateBodySchema(
 		return undefined;
 	}
 
-	return payloadSchema(body.type, visibility, context, body.isExplicit);
+	return payloadSchema(
+		body.type,
+		visibility,
+		context,
+		body.isExplicit,
+		body.property,
+	);
 }
 
 function generateParameterSchemas(
@@ -245,16 +252,17 @@ function payloadSchema(
 		return context.codegen.type(type);
 	}
 
-	if (type.indexer) {
+	const indexer = context.codegen.indexer(type);
+	if (indexer) {
 		const item = payloadSchema(
-			type.indexer.value,
+			indexer.value,
 			visibility | Visibility.Item,
 			context,
 		);
-		if (type.name === "Array" || type.indexer.key.name === "integer") {
+		if (type.name === "Array" || indexer.key.name === "integer") {
 			return context.codegen.array(type, item, owner);
 		}
-		if (type.indexer.key.name === "string") {
+		if (indexer.key.name === "string") {
 			return context.codegen.record(type, item, owner);
 		}
 	}
@@ -346,9 +354,10 @@ function computePayloadIdentical(
 		return true;
 	}
 
-	if (type.indexer) {
+	const indexer = context.codegen.indexer(type);
+	if (indexer) {
 		return isPayloadIdentical(
-			type.indexer.value,
+			indexer.value,
 			visibility | Visibility.Item,
 			context,
 		);

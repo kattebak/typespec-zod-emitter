@@ -182,6 +182,7 @@ export async function $onEmit(context: EmitContext<ZodEmitterOptions>) {
 						object: objectSchema,
 						propertyName: quotePropertyName,
 						properties: getAllProperties,
+						indexer: modelIndexer,
 					},
 					{
 						schemaNames: new Set(
@@ -296,8 +297,19 @@ function containsTemplateParameter(type: Type): boolean {
 	return false;
 }
 
+// An indexer is not copied to a model that extends an array or a record. One
+// that adds properties to a record is emitted as an object of those.
+function modelIndexer(model: Model): Model["indexer"] {
+	if (model.indexer || !model.baseModel) return model.indexer;
+	const inherited = modelIndexer(model.baseModel);
+	if (inherited?.key.name === "string" && getAllProperties(model).size > 0) {
+		return undefined;
+	}
+	return inherited;
+}
+
 function arrayElement(model: Model): Type | undefined {
-	const { indexer } = model;
+	const indexer = modelIndexer(model);
 	if (!indexer) return undefined;
 	return model.name === "Array" || indexer.key.name === "integer"
 		? indexer.value
@@ -305,7 +317,8 @@ function arrayElement(model: Model): Type | undefined {
 }
 
 function recordValue(model: Model): Type | undefined {
-	return model.indexer?.key.name === "string" ? model.indexer.value : undefined;
+	const indexer = modelIndexer(model);
+	return indexer?.key.name === "string" ? indexer.value : undefined;
 }
 
 // A record that also declares properties is emitted as an object of those.
@@ -377,6 +390,11 @@ function schemaName(type: DeclaredType, names?: SchemaNames): string {
 function referencedTypes(model: Model): Set<DeclaredType> {
 	const dependencies = new Set<DeclaredType>();
 
+	function extractItemDependencies(collection: Model): void {
+		const item = modelIndexer(collection)?.value;
+		if (item) extractDependencies(item);
+	}
+
 	function extractDependencies(type: Type): void {
 		switch (type.kind) {
 			case "Model":
@@ -388,9 +406,7 @@ function referencedTypes(model: Model): Set<DeclaredType> {
 				} else if (!isIntrinsicModel(type)) {
 					dependencies.add(type);
 				}
-				if (type.indexer?.value) {
-					extractDependencies(type.indexer.value);
-				}
+				extractItemDependencies(type);
 				break;
 			case "Enum":
 				if (type.name) {
@@ -405,8 +421,8 @@ function referencedTypes(model: Model): Set<DeclaredType> {
 		}
 	}
 
-	if (model.indexer && isCollection(model)) {
-		extractDependencies(model.indexer.value);
+	if (isCollection(model)) {
+		extractItemDependencies(model);
 	}
 
 	// Inherited properties count: the emitted schema inlines them too.
@@ -808,7 +824,7 @@ function generateCollectionSchema(
 	options: SchemaOptions = {},
 	property?: ModelProperty,
 ): string | undefined {
-	const item = isCollection(model) && model.indexer?.value;
+	const item = isCollection(model) && modelIndexer(model)?.value;
 	if (!item) return undefined;
 	const schema = generateTypeSchema(
 		item,
@@ -872,13 +888,18 @@ function collectionLimits(
 	) {
 		sources.push(readConstraints(program, current));
 	}
-	const nearest = (limit: CollectionLimit) =>
-		sources.find((source) => source[limit] !== undefined)?.[limit];
+	const tightest = (
+		limit: CollectionLimit,
+		pick: (...values: number[]) => number,
+	) => {
+		const limits = sources.flatMap((source) => source[limit] ?? []);
+		return limits.length > 0 ? pick(...limits) : undefined;
+	};
 	return {
-		minItems: nearest("minItems"),
-		maxItems: nearest("maxItems"),
-		minProperties: nearest("minProperties"),
-		maxProperties: nearest("maxProperties"),
+		minItems: tightest("minItems", Math.max),
+		maxItems: tightest("maxItems", Math.min),
+		minProperties: tightest("minProperties", Math.max),
+		maxProperties: tightest("maxProperties", Math.min),
 	};
 }
 
@@ -905,7 +926,7 @@ function generateDeclaredType(
 	schemaNames?: SchemaNames,
 	options: TypeOptions = {},
 ): string {
-	const item = isCollection(model) && model.indexer?.value;
+	const item = isCollection(model) && modelIndexer(model)?.value;
 	if (!item)
 		return generateObjectType(getAllProperties(model), schemaNames, options);
 	const type = generateTypeScriptType(item, schemaNames, options);
@@ -1132,18 +1153,18 @@ const INTRINSIC_SCHEMA_MAP = new Map<string, string>([
 const SCALAR_SCHEMA_MAP = new Map<string, string>([
 	["string", "z.string()"],
 	["int32", "z.number().int()"],
-	["int64", "z.number().int()"],
+	["int64", "z.number()"],
 	["float", "z.number()"],
 	["float32", "z.number()"],
 	["float64", "z.number()"],
 	["decimal", "z.number()"],
 	["numeric", "z.number()"],
-	["integer", "z.number().int()"],
+	["integer", "z.number()"],
 	["safeint", "z.number().int()"],
 	["uint8", "z.number().int()"],
 	["uint16", "z.number().int()"],
 	["uint32", "z.number().int()"],
-	["uint64", "z.number().int()"],
+	["uint64", "z.number()"],
 	["int8", "z.number().int()"],
 	["int16", "z.number().int()"],
 	["boolean", "z.boolean()"],
@@ -1155,6 +1176,11 @@ const SCALAR_SCHEMA_MAP = new Map<string, string>([
 	["url", "z.string().url()"],
 	["bytes", "z.instanceof(Uint8Array)"],
 ]);
+
+// These types hold values past the safe range that .int() enforces in zod 4.
+const WIDE_INTEGERS = new Set(["integer", "int64", "uint64"]);
+const WHOLE_NUMBER_CHECK =
+	'.refine(Number.isInteger, { message: "must be a whole number" })';
 
 const FORMAT_CHECK_MAP = new Map<string, string>([
 	["uuid", ".uuid()"],
@@ -1292,13 +1318,16 @@ function generateScalarSchema(
 	while (current) {
 		const mapped = SCALAR_SCHEMA_MAP.get(current.name);
 		if (mapped) {
-			if (!program) {
-				return mapped;
-			}
-			return applyConstraints(
-				mapped,
-				collectConstraints(program, scalar, property),
-			);
+			const schema = program
+				? applyConstraints(
+						mapped,
+						collectConstraints(program, scalar, property),
+					)
+				: mapped;
+			// zod 3 returns a wrapper without .min() and .max() from .refine().
+			return WIDE_INTEGERS.has(current.name)
+				? schema + WHOLE_NUMBER_CHECK
+				: schema;
 		}
 		current = current.baseScalar;
 	}
