@@ -1,5 +1,6 @@
 import "@kattebak/typespec-zod-emitter";
 import "@typespec/http";
+import "@typespec/openapi";
 
 using Http;
 
@@ -580,4 +581,39 @@ model TreeNode {
   label: string;
   children: TreeNode[];
   parent?: TreeNode;
+}
+
+@minValue(1)
+@maxValue(4)
+@TypeSpec.OpenAPI.extension("x-bound-names", #["Minimum", "Current"])
+scalar ManifestVersion extends int32;
+
+@maxItems(2)
+model Keywords is string[];
+
+@TypeSpec.OpenAPI.extension("maxProperties", 2)
+model Labels is Record<Keywords>;
+
+@TypeSpec.OpenAPI.extension("additionalProperties", false)
+@TypeSpec.OpenAPI.extension("minProperties", 1)
+model ManifestPatch {
+  title?: string;
+  size?: int32;
+}
+
+model Manifest {
+  version: ManifestVersion;
+  labels: Labels;
+  bytes: int64;
+
+  @maxItems(1)
+  sizes?: int32[] | null;
+
+  patch: ManifestPatch;
+}
+
+model Forest is Record<Branch>;
+
+model Branch {
+  children: Forest;
 }
